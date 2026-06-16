@@ -1,0 +1,62 @@
+services:
+  # ---------------------------------------------------------------------------
+  # Couche 1 : moteur Apache Hive réel (HiveServer2 + metastore embarqué Derby)
+  # ---------------------------------------------------------------------------
+  hive:
+    image: apache/hive:4.0.1
+    container_name: hiveinsight-hive
+    environment:
+      SERVICE_NAME: hiveserver2
+      # NOSASL = pas d'authentification SASL -> connexion Python ultra-simple,
+      # aucune dépendance C (libsasl) à compiler côté backend.
+      # doAs=false : HiveServer2 exécute les requêtes en son propre nom.
+      SERVICE_OPTS: "-Dhive.server2.authentication=NOSASL -Dhive.server2.enable.doAs=false"
+    ports:
+      - "10000:10000"   # Port Thrift HiveServer2 (utilisé par le backend)
+      - "10002:10002"   # Interface web HiveServer2 (consultable dans le navigateur)
+    healthcheck:
+      # On considère Hive "prêt" quand beeline peut lister les bases.
+      test: ["CMD-SHELL", "beeline -u 'jdbc:hive2://localhost:10000/default;auth=noSasl' -e 'show databases;' >/dev/null 2>&1 || exit 1"]
+      interval: 15s
+      timeout: 40s
+      retries: 15
+      start_period: 90s
+    networks:
+      - hivenet
+
+  # ---------------------------------------------------------------------------
+  # Couche 2 : backend FastAPI (profilage + recommandations)
+  # ---------------------------------------------------------------------------
+  backend:
+    build: ./backend
+    container_name: hiveinsight-backend
+    environment:
+      HIVE_HOST: hive
+      HIVE_PORT: "10000"
+      HIVE_USER: hive
+      HIVE_AUTH: NOSASL
+      HIVE_DATABASE: default
+    ports:
+      - "8000:8000"     # API REST (Swagger sur http://localhost:8000/docs)
+    depends_on:
+      hive:
+        condition: service_healthy   # le backend démarre seulement quand Hive répond
+    networks:
+      - hivenet
+
+  # ---------------------------------------------------------------------------
+  # Couche 3 : frontend React (servi par Nginx, qui relaie /api vers le backend)
+  # ---------------------------------------------------------------------------
+  frontend:
+    build: ./frontend
+    container_name: hiveinsight-frontend
+    ports:
+      - "5173:80"       # Application web : http://localhost:5173
+    depends_on:
+      - backend
+    networks:
+      - hivenet
+
+networks:
+  hivenet:
+    driver: bridge
